@@ -57,6 +57,13 @@ def _replace_source(report, by_origin, reviewed):
     if source_ids != reviewed["captures"]:
         raise InputError("The archived report and result use different capture histories.")
     context["captures"] = new
+    origin = context.get("initial_photo")
+    if isinstance(origin, dict):
+        old = origin.get("capture_id")
+        if old in by_origin:
+            origin = dict(origin)
+            origin["capture_id"] = by_origin[old][0][0]
+            context["initial_photo"] = origin
     return context
 
 

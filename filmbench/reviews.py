@@ -11,7 +11,33 @@ from .values import InputError, integer, member, now_iso, text_value
 STATES = ("verified", "retake", "note")
 
 
+def claim_eligibility(result):
+    claim = result.report.get("claim")
+    if not isinstance(claim, dict):
+        return None
+    if claim.get("missing"):
+        return {
+            "eligible": False, "evidence_revision": result.fingerprint,
+            "use": claim.get("use"), "claim_verified": False, "missing": True,
+            "reason": claim.get("reason") or "The original evidence this use requires is missing.",
+        }
+    if not claim.get("verified"):
+        return {
+            "eligible": False, "evidence_revision": result.fingerprint,
+            "use": claim.get("use"), "claim_verified": False, "missing": False,
+            "reason": claim.get("reason") or "The measured repeat does not verify this use's declared claim.",
+        }
+    return {
+        "eligible": True, "evidence_revision": result.fingerprint,
+        "use": claim.get("use"), "claim_verified": True, "missing": False,
+        "reason": claim.get("reason") or "The measured repeat verifies this use's declared claim.",
+    }
+
+
 def eligibility(result, arrays):
+    claim = claim_eligibility(result)
+    if claim is not None:
+        return claim
     decision = result.report.get("decision")
     if isinstance(decision, dict) and decision.get("usable") is False:
         return {

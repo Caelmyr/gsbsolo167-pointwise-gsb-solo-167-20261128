@@ -8,6 +8,42 @@ from .spatial import image_points,read_polygon
 from .values import InputError,integer,rounded,value_range
 
 
+USE_LABELS={
+    "appearance":"Frontal appearance mark",
+    "transmission":"In-situ relative transmission evidence",
+}
+USE_REPEAT_MODES={"appearance":"reflected","transmission":"transmitted"}
+_USE_ALIASES={
+    "appearance":"appearance","frontal appearance":"appearance","frontalappearance":"appearance",
+    "frontal":"appearance","surface appearance":"appearance","appearance mark":"appearance",
+    "transmission":"transmission","relative transmission":"transmission",
+    "relative transmission evidence":"transmission","transmitted":"transmission",
+    "transmission evidence":"transmission","in situ relative transmission evidence":"transmission",
+}
+
+
+def finding_use(params):
+    raw=params.get("use",params.get("finding_use","appearance"))
+    if not isinstance(raw,str):
+        raise InputError("Selected use must be appearance or transmission.")
+    key=" ".join(raw.strip().lower().replace("-"," ").replace("_"," ").split())
+    use=_USE_ALIASES.get(key)
+    if use is None:
+        raise InputError("Selected use must be appearance or transmission.")
+    return use
+
+
+def transmission_minimum(params):
+    raw=params.get("relative_transmission_minimum",params.get("transmission_minimum",.14))
+    if raw is None:
+        raw=.14
+    return value_range(raw,"Minimum relative transmission difference",-.99,.99)
+
+
+def use_threshold(use,params):
+    return dark_threshold(params) if use=="appearance" else transmission_minimum(params)
+
+
 def dark_threshold(params):
     return value_range(params.get("surface_maximum",.18),"Maximum original surface-mark light",.01,.90)
 
@@ -41,6 +77,7 @@ def mark_ledger(frame,params):
     mark,reference=np.clip(np.rint(p).astype(int),[0,0],[w-1,h-1])
     if np.array_equal(mark,reference):
         raise InputError("Use distinct original positions for the surface mark and intact film.")
+    use=finding_use(params)
     radius=integer(params.get("window_radius_px",8),"Original mark window radius",1,25)
     bounds=coat_bounds(frame.shape,mark.tolist(),radius)
     annotation,area=coating_region(frame.shape,bounds)
@@ -50,20 +87,57 @@ def mark_ledger(frame,params):
     high=present&(light>=high_threshold(params))
     known=point_reading(light,native,mark)
     control=point_reading(light,native,reference)
+    dark_limit=dark_threshold(params)
+    source_mark_dark=known is not None and known<=dark_limit
+    source_reference_measured=control is not None
     guide={
         "grid":list(frame.shape),"scale_mm":frame.metadata.mm_per_pixel,
         "bounds_xyxy":bounds,"mark_xy":mark.tolist(),"intact_reference_xy":reference.tolist(),
         "measured_mark_original_light":known,"measured_intact_original_light":control,
-        "surface_maximum":dark_threshold(params),"bright_minimum":high_threshold(params),
-        "source_mode":frame.metadata.light_mode,
+        "surface_maximum":dark_limit,"bright_minimum":high_threshold(params),
+        "source_mode":frame.metadata.light_mode,"use":use,
+        "threshold":use_threshold(use,params),
+        "source_mark_dark":bool(source_mark_dark),
+        "source_reference_measured":bool(source_reference_measured),
     }
+    origin={
+        "capture_id":None,
+        "captured_at":frame.metadata.captured_at,
+        "name":frame.metadata.name,
+        "light_mode":frame.metadata.light_mode,
+        "use":use,"use_label":USE_LABELS[use],
+        "mark_xy":mark.tolist(),"intact_reference_xy":reference.tolist(),
+        "measured_mark_original_light":known,"measured_intact_original_light":control,
+        "window_radius_px":radius,"bounds_xyxy":bounds,
+        "threshold":use_threshold(use,params),
+    }
+    if frame.metadata.light_mode!="reflected":
+        decision={"usable":False,"reason":("Missing original evidence: both uses source from an actual reflected "
+                                           "initial photo, but this photo is recorded as "+frame.metadata.light_mode+"."),
+                  "missing":True}
+    elif not source_mark_dark:
+        decision={"usable":False,"missing":True,
+                  "reason":"Missing original evidence: the initial reflected photo does not measure the saved mark at or below the original dark threshold."}
+    elif not source_reference_measured:
+        decision={"usable":False,"missing":True,
+                  "reason":"Missing original evidence: the initial reflected photo has no measured original pixel at the saved intact-film reference."}
+    else:
+        decision={"usable":False,"missing":False,
+                  "reason":("This first-photo record archives the initial reflected source and the selected use. "
+                            "Verify the claim on an aligned "+USE_REPEAT_MODES[use]+" repeat.")}
     return {
         "title":"Coating mark ledger","annotation":annotation,
         "statistics":{"window_expected_pixels":int(area.sum()),"window_original_pixels":int(present.sum()),
                       "dark_original_pixels":int(dark.sum()),"bright_original_pixels":int(high.sum()),
                       "original_mark_light":rounded(known,6) if known is not None else None,
-                      "original_intact_light":rounded(control,6) if control is not None else None},
-        "guidance":guide,"legend":"Measures an original film-mark window and two fixed original witness positions.",
+                      "original_intact_light":rounded(control,6) if control is not None else None,
+                      "original_light_difference":rounded(known-control,6) if known is not None and control is not None else None},
+        "finding_use":{"use":use,"label":USE_LABELS[use],"source_light_mode":frame.metadata.light_mode,
+                       "repeat_source_light_mode":USE_REPEAT_MODES[use],"threshold":use_threshold(use,params)},
+        "initial_photo":origin,
+        "decision":decision,
+        "guidance":guide,"legend":("Records the initial-photo identity, actual light type, both whole-image original coordinates, "
+                                   "the relevant threshold and the selected use. This first-photo record is kept in both uses."),
     },{"main":np.where(present,light,np.nan),"support":present,"selection":dark,"uncertain":area&~native}
 
 

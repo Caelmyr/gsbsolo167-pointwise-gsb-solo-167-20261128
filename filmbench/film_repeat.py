@@ -3,7 +3,8 @@ import numpy as np
 from scipy.ndimage import binary_erosion
 
 from .colour import luminance_from_frame,rgb_lab
-from .coating import coating_region,dark_threshold,high_threshold
+from .coating import (USE_LABELS,USE_REPEAT_MODES,coating_region,dark_threshold,high_threshold,
+                      point_reading,transmission_minimum)
 from .cover import share
 from .edges import edge_limit,fixed_edge_row,native_row_edges
 from .spatial import read_polygon
@@ -18,7 +19,96 @@ def saved_geometry(frame,guide):
     return value
 
 
+def stored_use(guide):
+    use=guide.get("use")
+    return use if use in USE_LABELS else None
+
+
+def saved_threshold(guide,use):
+    recorded=guide.get("threshold")
+    if recorded is not None:
+        if use=="appearance":
+            return value_range(recorded,"Saved original dark threshold",.01,.90)
+        return value_range(recorded,"Saved relative transmission minimum",-.99,.99)
+    if use=="appearance" and "surface_maximum" in guide:
+        return dark_threshold(guide)
+    if use=="transmission" and "relative_transmission_minimum" in guide:
+        return transmission_minimum(guide)
+    return None
+
+
+def _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,reason):
+    measured=int(at_mark is not None)+int(at_control is not None)
+    return {"use":use,"label":USE_LABELS[use],"required_light_mode":USE_REPEAT_MODES[use],"actual_light_mode":mode,
+            "mark_xy":mark_xy,"intact_reference_xy":control_xy,
+            "mark_original_light":float(at_mark) if at_mark is not None else None,
+            "intact_original_light":float(at_control) if at_control is not None else None,
+            "original_light_difference":None,"measured_original_points":measured,
+            "surface_maximum":limit if use=="appearance" else None,
+            "relative_transmission_minimum":limit if use=="transmission" else None,
+            "verified":False,"missing":True,"reason":reason}
+
+
+def claim_check(frame,guide,use):
+    mark=sequence(guide.get("mark_xy"),"Saved mark position",2,2)
+    control=sequence(guide.get("intact_reference_xy"),"Saved intact-film position",2,2)
+    h,w=frame.shape
+    mark_xy=[integer(mark[0],"Saved mark column",0,w-1),integer(mark[1],"Saved mark row",0,h-1)]
+    control_xy=[integer(control[0],"Saved intact column",0,w-1),integer(control[1],"Saved intact row",0,h-1)]
+    light,native=luminance_from_frame(frame)
+    mode=frame.metadata.light_mode
+    expected=USE_REPEAT_MODES[use]
+    at_mark=point_reading(light,native,mark_xy)
+    at_control=point_reading(light,native,control_xy)
+    limit=saved_threshold(guide,use)
+    source=guide.get("source_mode")
+    if limit is None:
+        return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,None,
+                        "Missing original evidence: the saved mark record does not carry this use's threshold.")
+    if source!="reflected":
+        return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,
+                        "Missing original evidence: both uses source from an actual reflected initial photo.")
+    if guide.get("source_mark_dark") is False:
+        return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,
+                        "Missing original evidence: the initial reflected photo did not measure the saved mark as a dark mark.")
+    if guide.get("source_reference_measured") is False:
+        return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,
+                        "Missing original evidence: the initial reflected photo has no measured original pixel at the saved intact-film reference.")
+    if mode!=expected:
+        return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,
+                        f"Missing original evidence: this use needs an actual {expected} repeat; the selected photo is {mode}.")
+    if use=="appearance":
+        if at_mark is None:
+            return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,
+                            "Missing original evidence: the reflected repeat has no measured original pixel at the saved mark.")
+        verified=bool(at_mark<=limit)
+        return {"use":use,"label":USE_LABELS[use],"required_light_mode":expected,"actual_light_mode":mode,
+                "mark_xy":mark_xy,"intact_reference_xy":control_xy,
+                "mark_original_light":float(at_mark),
+                "intact_original_light":float(at_control) if at_control is not None else None,
+                "original_light_difference":None,"measured_original_points":1,
+                "surface_maximum":limit,"relative_transmission_minimum":None,
+                "verified":verified,"missing":False,
+                "reason":("The reflected repeat's measured original mark light is still at or below the original dark threshold."
+                          if verified else "The reflected repeat's measured original mark light is above the original dark threshold.")}
+    if at_mark is None or at_control is None:
+        return _missing(use,mode,mark_xy,control_xy,at_mark,at_control,limit,
+                        "Missing original evidence: the transmitted repeat has no measured original pixel at "
+                        + ("the saved mark." if at_mark is None else "the saved intact-film point."))
+    difference=at_mark-at_control
+    verified=bool(difference>=limit)
+    return {"use":use,"label":USE_LABELS[use],"required_light_mode":expected,"actual_light_mode":mode,
+            "mark_xy":mark_xy,"intact_reference_xy":control_xy,
+            "mark_original_light":float(at_mark),"intact_original_light":float(at_control),
+            "original_light_difference":float(difference),"measured_original_points":2,
+            "surface_maximum":None,"relative_transmission_minimum":limit,
+            "verified":verified,"missing":False,
+            "reason":("The transmitted repeat's measured original mark-to-intact light difference reaches the agreed lower limit."
+                      if verified else "The transmitted repeat's measured original mark-to-intact light difference is below the agreed lower limit.")}
+
+
 def repeat_mark(frame,params):
+    guide=None
     if "mark_finding" in params:
         guide=saved_geometry(frame,params["mark_finding"])
         h,w=frame.shape
@@ -30,23 +120,42 @@ def repeat_mark(frame,params):
         vertices,scope=coating_region(frame.shape,[left,top,right,bottom])
         low=dark_threshold(guide)
         high=high_threshold(guide)
+        use=stored_use(guide)
+        claim=None if use is None else claim_check(frame,guide,use)
     else:
         polygon,scope=read_polygon(params.get("points"),frame.shape)
         vertices=polygon.tolist()
         low=dark_threshold(params)
         high=high_threshold(params)
+        use=None
+        claim=None
     light,valid=luminance_from_frame(frame)
     observed=scope&valid
     dark=observed&(light<=low)
     bright=observed&(light>=high)
     values=light[observed]
-    return {
+    statistics={"expected_film_pixels":int(scope.sum()),"observed_film_pixels":int(observed.sum()),
+                "original_coverage":share(observed.sum(),scope.sum()),"dark_original_pixels":int(dark.sum()),
+                "bright_original_pixels":int(bright.sum()),"mean_original_film_light":rounded(values.mean(),6) if len(values) else None}
+    report={
         "title":"Coating mark repeat","annotation":vertices,
-        "statistics":{"expected_film_pixels":int(scope.sum()),"observed_film_pixels":int(observed.sum()),
-                      "original_coverage":share(observed.sum(),scope.sum()),"dark_original_pixels":int(dark.sum()),
-                      "bright_original_pixels":int(bright.sum()),"mean_original_film_light":rounded(values.mean(),6) if len(values) else None},
+        "statistics":statistics,
         "legend":"Reads the original measured window and ordinary dark and bright counts on the saved film geometry.",
-    },{"main":np.where(observed,light,np.nan),"support":observed,"selection":bright,"uncertain":scope&~valid}
+    }
+    if guide is not None and use is None:
+        reason="Missing original evidence: this saved mark record does not declare a finding use."
+        report["claim"]={"use":None,"label":None,"missing":True,"verified":False,"reason":reason}
+        report["decision"]={"usable":False,"reason":reason}
+        statistics["claim_verified"]=False
+        statistics["claim_missing"]=True
+    elif claim is not None:
+        statistics["saved_use"]=claim["use"]
+        statistics["claim_verified"]=claim["verified"]
+        statistics["claim_missing"]=claim["missing"]
+        report["finding_use"]={"use":use,"label":USE_LABELS[use],"source_light_mode":guide.get("source_mode")}
+        report["claim"]=claim
+        report["decision"]={"usable":bool(not claim["missing"]),"reason":claim["reason"]}
+    return report,{"main":np.where(observed,light,np.nan),"support":observed,"selection":bright,"uncertain":scope&~valid}
 
 
 def repeat_edge(frame,params):

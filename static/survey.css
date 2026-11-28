@@ -99,6 +99,12 @@ details summary{cursor:pointer;margin-bottom:7px}
 .data-block table{border-collapse:collapse;min-width:100%;font-size:11px}
 .table-scroll{overflow:auto;max-height:270px}
 .data-block :is(th,td){padding:5px;text-align:left;border-top:1px solid var(--line);white-space:nowrap}
+.claim-panel{margin:10px 0;padding:9px 10px;background:#e8efe4;border:1px solid var(--line);border-radius:4px}
+.claim-panel h3{margin:0 0 7px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--soft)}
+.claim-panel table{border-collapse:collapse;font-size:11px}
+.claim-panel :is(th,td){padding:4px 8px 4px 0;text-align:left;border-top:1px solid var(--line);vertical-align:top}
+.claim-panel th{font-weight:600;color:var(--soft);white-space:nowrap}
+.claim-panel p{margin:7px 0 0;font-size:11px}
 .profile-chart{display:block;width:100%;height:92px;background:#382f56;border-radius:3px;margin-top:8px}
 .section-head{margin:16px 0}
 .findings{display:flex;gap:7px;flex-wrap:wrap}

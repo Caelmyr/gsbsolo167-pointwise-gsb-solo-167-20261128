@@ -10,6 +10,7 @@ const labels = {
   second_shift_x:"Second photo horizontal shift (px)", second_shift_y:"Second photo vertical shift (px)",
   surface_maximum:"Maximum surface mark light", bright_minimum:"Minimum original transmitted light",
   window_radius_px:"Original mark window radius", edge_minimum:"Minimum original edge contrast",
+  use:"Selected use", relative_transmission_minimum:"Minimum relative transmission difference",
   surface_minimum:"Minimum original intact-film light", surface_ceiling:"Maximum original intact-film light",
   gap_ceiling:"Dark gap light threshold",
   cell_px:"Section cell size (px)", rim_px:"Optical border width (px)", minimum_light:"Minimum original light",
@@ -255,11 +256,15 @@ async function listSpots() {
     return marker;
   }));
 }
+const useOptions = ["appearance","transmission"];
+const useTitles = {appearance:"appearance · frontal appearance mark", transmission:"transmission · in-situ relative transmission evidence"};
+
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes),
+    use:useOptions};
   const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  if (options[key]) entry.append(...options[key].map(value => option(value, useTitles[value] || value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -268,6 +273,13 @@ function configureField(key, initial) {
   entry.dataset.parameter = key;
   label.append(entry);
   return label;
+}
+function syncUseVisibility() {
+  const use = document.querySelector('[data-parameter="use"]');
+  const minimum = document.querySelector('[data-parameter="relative_transmission_minimum"]');
+  if (!use || !minimum) return;
+  const label = minimum.closest("label");
+  if (label) label.hidden = use.value !== "transmission";
 }
 function updateFields() {
   const tool = op();
@@ -284,6 +296,9 @@ function updateFields() {
     "coat-edge":"Mark two positions on the same original row across the coating boundary.",
   }[operation()] || instructions[tool.drawing];
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
+  syncUseVisibility();
+  const useSelect = document.querySelector('[data-parameter="use"]');
+  if (useSelect) useSelect.addEventListener("change", syncUseVisibility);
   element("advanced").value = "";
   updateSavedOriginalField();
   const examples = {
@@ -343,7 +358,7 @@ function configureControlPatches(example) {
 
 const savedInput = {
   "coat-mark-repeat": {source:"coat-mark", parameter:"mark_finding", label:"Saved coating mark",
-    readout:guide => "original mark " + guide.mark_xy.join(", ")},
+    readout:guide => (guide.use === "transmission" ? "transmission" : guide.use === "appearance" ? "appearance" : "no use") + " · original mark " + guide.mark_xy.join(", ")},
   "coat-edge-repeat": {source:"coat-edge", parameter:"edge_finding", label:"Saved coating edge",
     readout:guide => "original coating row " + guide.original_row},
 };
@@ -443,10 +458,48 @@ function profileChart(item) {
   draw.stroke();
   return canvas;
 }
+function claimPanel(report) {
+  const claim = report.claim;
+  const origin = report.initial_photo;
+  const rows = [];
+  if (origin) {
+    rows.push(["Initial photo", origin.capture_name || origin.name || "—"]);
+    rows.push(["Initial capture time", origin.capture_time || origin.captured_at || "—"]);
+    rows.push(["Actual light type", origin.light_mode]);
+    rows.push(["Selected use", origin.use_label || origin.use]);
+    rows.push(["Mark original x, y", origin.mark_xy?.join(", ")]);
+    rows.push(["Intact-film original x, y", origin.intact_reference_xy?.join(", ")]);
+    const which = origin.use === "transmission" ? "relative_transmission_minimum" : "surface_maximum";
+    if (origin.threshold !== null && origin.threshold !== undefined) rows.push([itemLabel(which), origin.threshold]);
+  }
+  if (claim) {
+    rows.push(["Use checked here", claim.label || claim.use]);
+    rows.push(["Repeat light type", claim.actual_light_mode + (claim.required_light_mode === claim.actual_light_mode ? "" : " · needs " + claim.required_light_mode)]);
+    rows.push(["Mark original light", claim.mark_original_light]);
+    rows.push(["Intact-film original light", claim.intact_original_light]);
+    if (claim.original_light_difference !== null && claim.original_light_difference !== undefined) rows.push(["Mark minus intact light", claim.original_light_difference]);
+    const limitKey = claim.use === "transmission" ? "relative_transmission_minimum" : "surface_maximum";
+    if (claim[limitKey] !== null && claim[limitKey] !== undefined) rows.push([itemLabel(limitKey), claim[limitKey]]);
+    rows.push(["Claim state", claim.missing ? "Missing original evidence" : claim.verified ? "Verified" : "Not verified"]);
+  }
+  if (!rows.length) return null;
+  const section = make("section", undefined, "claim-panel");
+  section.append(make("h3", origin ? "First-photo record" : "Repeat claim"));
+  const table = make("table");
+  for (const [key, value] of rows) {
+    const tr = make("tr");
+    tr.append(make("th", key), make("td", valueLabel(value)));
+    table.append(tr);
+  }
+  section.append(table);
+  return section;
+}
 function reportData(target, report) {
   const result = [];
   if (report.legend) result.push(make("p",report.legend));
   if (report.decision?.reason) result.push(make("p",report.decision.reason));
+  const claim = claimPanel(report);
+  if (claim) result.push(claim);
   if (report.profile) {
     const profile = profileChart(report.profile);
     if (profile) result.push(profile);

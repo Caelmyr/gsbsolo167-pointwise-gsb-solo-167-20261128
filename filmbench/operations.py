@@ -32,7 +32,8 @@ class Operation:
 
 TOOLS = OrderedDict([
     ("coat-mark", Operation("Coating mark ledger", "Original coating evidence", 1, 1, "line", coating.mark_ledger,
-                              {"surface_maximum":.18,"bright_minimum":.55,"window_radius_px":8}, "selection", "linear light")),
+                              {"surface_maximum":.18,"bright_minimum":.55,"window_radius_px":8,
+                               "use":"appearance","relative_transmission_minimum":.14}, "selection", "linear light")),
     ("coat-profile", Operation("Original transverse coating profile", "Coating edge", 1, 1, "line", edges.coating_profile,
                                  {"edge_minimum":.16}, "path", "linear light")),
     ("coat-edge", Operation("Coating edge ledger", "Coating edge", 1, 1, "line", edges.coating_edge_ledger,
@@ -173,6 +174,13 @@ def compute(store, workspace_id, operation, capture_ids, parameters):
         for handle in handles
     ]
     report["captures"] = source
+    origin = report.get("initial_photo")
+    if isinstance(origin, dict) and source:
+        binding = handles[0].binding()
+        origin["capture_id"] = source[0]["id"]
+        origin["capture_name"] = source[0]["name"]
+        origin["capture_time"] = source[0]["capture_time"]
+        origin["frame_hash"] = binding["frame_hash"]
     return handles, options, report, arrays
 
 
