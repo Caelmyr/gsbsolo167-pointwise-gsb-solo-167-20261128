@@ -124,3 +124,10 @@ dialog label{display:block;margin:9px 0}
 #control-patches{margin:9px 0;display:grid;gap:7px}
 .control-patch-fields{display:grid;gap:5px;grid-template-columns:1fr;min-width:0}
 .control-patch-fields > :is(button,select,input){width:100%}
+.trim-candidates{margin:11px 0;display:grid;gap:8px;border-top:1px solid var(--line);padding-top:11px}
+.trim-candidates h3{font-size:12px}
+.trim-candidates p{font-size:11px;color:var(--soft)}
+.trim-plan{display:grid;gap:6px;padding:9px;border:1px solid var(--line);border-radius:5px;background:#f3f7f1}
+.trim-plan strong{font-size:12px}
+.trim-plan small{color:var(--soft);font-size:10px;line-height:1.5}
+.trim-plan button{font-size:11px;padding:6px}

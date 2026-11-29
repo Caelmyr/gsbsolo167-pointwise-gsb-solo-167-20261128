@@ -11,6 +11,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from .archive import create_exchange, public_check, verify_exchange
 from .demo import TRAINING_LABEL, TRAINING_SOURCE, survey_frames
+from .trim_demo import TRIM_SOURCE as TRIM_CARD_SOURCE, trim_frames, trim_workspace_payload
 from .export import capture_uploads, encoded_csv, fields_for, graphic, grid_csv
 from .frame import Scene, from_upload
 from .fieldreport import field_sheets
@@ -124,9 +125,17 @@ def create_app(data_root=None):
         workspace = store.create_demo(TRAINING_SOURCE, TRAINING_LABEL, "Synthetic thin coating coupon and aligned light views", survey_frames())
         return jsonify(workspace)
 
+    @app.post("/api/workspaces/trim-demo")
+    def trim_demo():
+        payload = trim_workspace_payload()
+        workspace = store.create_demo(payload["source"], payload["title"], payload["location"], trim_frames())
+        return jsonify(workspace | {"trim_example": payload["example_params"]})
+
     @app.get("/api/workspaces/<workspace_id>")
     def workspace_read(workspace_id):
         overview = store.find_workspace(workspace_id)
+        if overview.get("source") == TRIM_CARD_SOURCE:
+            overview = dict(overview, trim_example=trim_workspace_payload()["example_params"])
         captures = store.list_captures(workspace_id)
         return jsonify(workspace=overview, captures=[handle.public() for handle in captures])
 
@@ -207,6 +216,10 @@ def create_app(data_root=None):
             store, workspace_id, operation, data.get("captures"), data.get("params", {})
         )
         save = boolean(data.get("save", False), "Save result")
+        if save and report.get("decision", {}).get("requires_choice"):
+            raise InputError(
+                "Two single-mark cut plans are offered. Choose one (chosen_plan) and save the selected order."
+            )
         if save:
             result = store.create_result(workspace_id, operation, frames, params, report, arrays)
             return jsonify(result.public()), 201

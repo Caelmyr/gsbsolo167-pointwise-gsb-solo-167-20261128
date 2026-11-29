@@ -1,7 +1,7 @@
 "use strict";
 
 const element = id => document.getElementById(id);
-const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null };
+const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null, trimExample: null };
 const labels = {
   minimum_cover:"Required coverage", min_coverage:"Required scale support",
   minimum_support:"Required image support", blue_trace_threshold:"Blue trace-cue threshold",
@@ -18,6 +18,8 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  neck_window_px:"Neck window half-size (px)", permission_window_px:"Permission window half-size (px)",
+  witness_radius_px:"Witness sampling radius (px)",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -92,6 +94,7 @@ async function listSurveys() {
 async function loadSurvey(id, selected) {
   const data = await fetchJSON("/api/workspaces/" + id);
   state.survey = data.workspace;
+  state.trimExample = data.workspace.trim_example || null;
   state.captures = data.captures;
   state.current = null;
   state.active = null;
@@ -282,9 +285,13 @@ function updateFields() {
   element("drawing-instructions").textContent = {
     "coat-mark":"Mark the original coating trace and then the intact-film reference.",
     "coat-edge":"Mark two positions on the same original row across the coating boundary.",
+    "trim-order":"Paste the trim card JSON (pads, segments with neck and permission coordinates, marks, readings and witnesses) into Additional parameters.",
+    "trim-order-repeat":"Choose the saved trim order, then run it on the aligned finished-part photograph.",
   }[operation()] || instructions[tool.drawing];
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
+  element("trim-candidates").hidden = true;
+  element("trim-candidates").replaceChildren();
   updateSavedOriginalField();
   const examples = {
     overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
@@ -297,7 +304,10 @@ function updateFields() {
     "coat-edge":{points:[[50,116],[380,116]]},
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
-  configureControlPatches(state.current?.measurement.synthetic && examples[operation()]);
+  const trimExample = state.trimExample && ["trim-order", "trim-order-repeat"].includes(operation());
+  configureControlPatches(
+    trimExample ? {trim_example: state.trimExample} : (state.current?.measurement.synthetic && examples[operation()])
+  );
   const others = state.captures.filter(item => item.id !== state.current?.id);
   const extra = element("other-captures");
   if (tool.maximum === 2) {
@@ -331,6 +341,16 @@ function configureControlPatches(example) {
   container.replaceChildren();
   container.hidden = !example;
   if (!example) return;
+  if (example.trim_example) {
+    const demo = make("button", "Load trim card parameters");
+    demo.type = "button";
+    demo.addEventListener("click", () => {
+      element("advanced").value = JSON.stringify(example.trim_example, null, 2);
+      notice("Trim card parameters loaded. Choose Preview to plan the order.");
+    });
+    container.append(demo);
+    return;
+  }
   const demo = make("button", "Load exercise positions");
   demo.type = "button";
   demo.addEventListener("click", () => {
@@ -346,6 +366,8 @@ const savedInput = {
     readout:guide => "original mark " + guide.mark_xy.join(", ")},
   "coat-edge-repeat": {source:"coat-edge", parameter:"edge_finding", label:"Saved coating edge",
     readout:guide => "original coating row " + guide.original_row},
+  "trim-order-repeat": {source:"trim-order", parameter:"trim_order_finding", label:"Saved trim order",
+    readout:guide => (guide.card?.revision || "trim card") + " · cuts " + (guide.order?.cut_neck_ids || []).join(", ")},
 };
 
 function updateSavedOriginalField() {
@@ -377,6 +399,62 @@ function useSavedOriginal(params) {
     throw new Error("Choose a repeat on the same detector grid, pixel spacing and orientation.");
   }
   params[config.parameter] = guide;
+}
+
+function trimPlans(report) {
+  if (!report?.candidate_cuts?.length) return [];
+  const byPlan = new Map();
+  for (const row of report.candidate_cuts) {
+    if (!byPlan.has(row.plan_id)) byPlan.set(row.plan_id, {plan_id:row.plan_id, cuts:[], readings:[]});
+    byPlan.get(row.plan_id).cuts.push(row.neck);
+  }
+  for (const row of report.candidate_readings || []) {
+    byPlan.get(row.plan_id)?.readings.push(
+      row.reading + " " + row.pads.join("–") + ": " + (row.open_circuit ? "open" : row.computed_ohm + " Ω")
+      + (row.passes ? " ✓" : " ✗")
+    );
+  }
+  return [...byPlan.values()];
+}
+
+function paintTrimCandidates(report) {
+  const box = element("trim-candidates");
+  box.replaceChildren();
+  if (operation() !== "trim-order" || !report?.decision?.requires_choice) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const heading = make("h3", "Two legal openings — choose which factory mark stays intact");
+  box.append(heading, make("p", report.decision.reason));
+  for (const plan of trimPlans(report)) {
+    const card = make("div", undefined, "trim-plan");
+    const title = make("strong", plan.plan_id + " · cut " + plan.cuts.join(", "));
+    const readings = make("small", plan.readings.join(" · "));
+    const button = make("button", "Save finding with this opening");
+    button.type = "button";
+    button.className = "primary";
+    button.addEventListener("click", () => saveTrimPlan(plan.plan_id).catch(err));
+    card.append(title, readings, button);
+    box.append(card);
+  }
+}
+
+async function saveTrimPlan(planId) {
+  const body = inputForMeasurement(true);
+  body.params.chosen_plan = planId;
+  body.save = true;
+  notice("Saving the selected trim order…");
+  element("save").disabled = element("preview").disabled = true;
+  try {
+    const response = await fetchJSON(surveyURL("measure"), json(body));
+    await listFindings();
+    await showFinding(response.id);
+    showTab("results");
+    notice("Trim order " + planId + " saved.");
+  } finally {
+    element("save").disabled = element("preview").disabled = !state.current;
+  }
 }
 
 function inputForMeasurement(save) {
@@ -483,6 +561,7 @@ async function measure(save) {
     element("analysis-title").textContent = report.title;
     metrics(element("analysis-stats"), report.statistics);
     reportData(element("analysis-details"), report);
+    paintTrimCandidates(report);
     notice(save ? "Finding saved." : "Measurement complete.");
     if (save) {
       await listFindings();
@@ -605,6 +684,16 @@ click("open-demo",async () => {
   await listSurveys();
   await loadSurvey(survey.id);
   notice("Demo strip ready.");
+});
+click("open-trim-demo",async () => {
+  notice("Opening the thin-film trim card…");
+  const survey = await fetchJSON("/api/workspaces/trim-demo",json({}));
+  await listSurveys();
+  await loadSurvey(survey.id);
+  element("operation").value = "trim-order";
+  resetMarks();
+  updateFields();
+  notice("Trim card ready. Load the trim card parameters and choose Preview to open an order.");
 });
 click("new-survey",() => element("survey-dialog").showModal());
 click("upload-capture",() => element("upload-dialog").showModal());

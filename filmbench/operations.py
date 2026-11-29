@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import colour, colour_change, cover, contours, inlets, lineaments, edges, mosaic, patch_grid, native_check, objects, optical_quality, film_repeat, quality, reflectance, registration, render, routes, scale, coating, texture, transects
+from . import colour, colour_change, cover, contours, inlets, lineaments, edges, mosaic, patch_grid, native_check, objects, optical_quality, film_repeat, quality, reflectance, registration, render, routes, scale, coating, texture, transects, trimming
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -41,6 +41,11 @@ TOOLS = OrderedDict([
                               {"cell_px":16}, "selection", "Lab colour")),
     ("coat-mark-repeat", Operation("Coating mark repeat", "Repeat examination", 1, 1, "polygon", film_repeat.repeat_mark,
                                      {"surface_maximum":.18,"bright_minimum":.55}, "selection", "linear light")),
+    ("trim-order", Operation("Coating trim order ledger", "Original coating evidence", 1, 1, "none", trimming.trim_order_ledger,
+                              {"surface_maximum":.18,"bright_minimum":.55,"neck_window_px":2,
+                               "permission_window_px":2,"witness_radius_px":1}, "selection", "ohm plan")),
+    ("trim-order-repeat", Operation("Coating trim order repeat", "Repeat examination", 1, 1, "none", trimming.trim_order_repeat,
+                                     {"surface_maximum":.18,"bright_minimum":.55}, "selection", "neck states")),
     ("coat-edge-repeat", Operation("Coating edge repeat", "Repeat examination", 1, 1, "line", film_repeat.repeat_edge,
                                      {"edge_minimum":.16}, "selection", "linear light")),
     ("coat-dark", Operation("Original dark coating regions", "Original coating evidence", 1, 1, "polygon", edges.dark_films,
